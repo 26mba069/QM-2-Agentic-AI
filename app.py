@@ -8,6 +8,7 @@ sent to any external service.
 """
 from __future__ import annotations
 
+import html
 from dataclasses import asdict
 
 import numpy as np
@@ -22,34 +23,205 @@ st.set_page_config(page_title="Profitability Decision Support", page_icon="📊"
 # ---------------------------------------------------------------------------
 # Visual constants (validated reference palette; fixed slot order)
 # ---------------------------------------------------------------------------
-BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN, VIOLET, RED = (
-    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
-GREY = "#9c9c9c"
-DIVERGING = [[0.0, RED], [0.5, "#c8c8c8"], [1.0, BLUE]]  # negative <-> positive, grey at zero
-COMPONENT_COLORS = {"Discounts": BLUE, "Returned sales reversed": ORANGE, "Product cost": AQUA,
-                    "Delivery cost": YELLOW, "Return handling": MAGENTA, "Contribution profit": GREEN}
+# Dark "glass" theme. Pairs used together were checked on the dark surface
+# (contrast >= 4.5:1; teal/red and gold/violet clear the CVD separation floor).
+SURFACE = "#0f1a1b"
+GOLD, TEAL, RED, VIOLET, ORANGE = "#d9b26a", "#3cc9a5", "#eb6263", "#9887ef", "#e76624"
+GREY = "#7f9190"
+POS, NEG = TEAL, RED
+INK, INK_2 = "#e6ecea", "#9fb2b0"
+DIVERGING = [[0.0, RED], [0.5, "#2c3839"], [1.0, TEAL]]  # negative <-> positive, neutral at zero
+# heatmaps: one hue dark (low) -> bright (high); diverging red <-> teal with neutral zero.
+# Ends kept deep so the light cell labels stay readable.
+HEAT_DIV = [[0.0, "#b23a3c"], [0.5, "#26302f"], [1.0, "#178a6e"]]
+HEAT_SEQ = [[0.0, "#122a27"], [1.0, "#1f9e80"]]
+# validated dark categorical slots, fixed order (adjacent pairs separate under CVD)
+COMPONENT_COLORS = {"Discounts": "#338ced", "Returned sales reversed": "#e76624", "Product cost": "#00a888",
+                    "Delivery cost": "#d28e05", "Return handling": "#e24d8b", "Contribution profit": "#0aac23"}
+
+FONT = 'Inter, "Segoe UI", system-ui, -apple-system, sans-serif'
 
 st.markdown("""<style>
-div[data-testid="stMetricValue"] {font-size: 1.55rem;}
-.small-note {font-size: 0.85rem; opacity: 0.8;}
+/* ---------- canvas ---------- */
+.stApp {
+  background:
+    radial-gradient(1100px 680px at 18% 42%, rgba(46,104,96,0.22), transparent 62%),
+    radial-gradient(900px 560px at 88% 8%, rgba(70,120,110,0.16), transparent 60%),
+    radial-gradient(700px 500px at 60% 110%, rgba(217,178,106,0.06), transparent 60%),
+    linear-gradient(180deg, #0a1011 0%, #0b1314 55%, #0a1011 100%);
+  background-attachment: fixed;
+}
+header[data-testid="stHeader"] {background: transparent;}
+.block-container {padding-top: 1.6rem; max-width: 1500px;}
+h1, h2, h3, h4 {letter-spacing: -0.01em; font-weight: 500 !important; color: #eef3f2;}
+h3 {font-size: 1.35rem !important;}
+[data-testid="stCaptionContainer"], .stCaption {color: #8ea3a1 !important;}
+hr {border-color: rgba(255,255,255,0.07) !important;}
+
+/* ---------- glass surfaces ---------- */
+[data-testid="stMetric"], [data-testid="stPlotlyChart"], [data-testid="stExpander"] details,
+.glass {
+  background: linear-gradient(155deg, rgba(42,68,68,0.50) 0%, rgba(18,29,30,0.78) 70%);
+  border: 1px solid rgba(255,255,255,0.075);
+  border-radius: 20px;
+  box-shadow: 0 14px 34px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.05);
+  backdrop-filter: blur(14px);
+}
+[data-testid="stMetric"] {padding: 16px 18px 14px; transition: border-color .2s, box-shadow .2s;}
+[data-testid="stMetric"]:hover {border-color: rgba(217,178,106,0.45); box-shadow: 0 0 0 1px rgba(217,178,106,0.15), 0 14px 34px rgba(0,0,0,0.4);}
+[data-testid="stMetricLabel"] p {color: #9fb2b0 !important; font-size: 0.86rem !important;}
+[data-testid="stMetricValue"] {font-size: 1.7rem !important; font-weight: 400 !important; color: #f2f6f5;}
+[data-testid="stPlotlyChart"] {padding: 0; overflow: hidden;}
+[data-testid="stExpander"] details {border-radius: 16px;}
+[data-testid="stExpander"] summary {font-weight: 500;}
+[data-testid="stDataFrame"] {border-radius: 14px; overflow: hidden; border: 1px solid rgba(255,255,255,0.07);}
+
+/* ---------- tabs as a pill toolbar ---------- */
+.stTabs [role="tablist"] {
+  gap: 6px; padding: 6px; border-radius: 18px; width: fit-content; max-width: 100%; overflow-x: auto;
+  background: rgba(16,27,28,0.85); border: 1px solid rgba(255,255,255,0.08) !important;
+  box-shadow: 0 10px 28px rgba(0,0,0,0.35);
+}
+.stTabs [role="tablist"] > :not([role="tab"]) {display: none !important;}  /* default underline */
+.stTabs [role="tab"] {
+  min-height: 40px; padding: 0 12px !important; border-radius: 13px; color: #9fb2b0;
+  border: 1px solid transparent !important; background: transparent; white-space: nowrap;
+  display: flex; align-items: center; margin: 0 !important;
+}
+.stTabs [role="tab"]::after, .stTabs [role="tab"]::before {display: none !important;}
+.stTabs [role="tab"] p {font-size: 0.88rem;}
+.stTabs [role="tab"]:hover {color: #e6ecea; background: rgba(255,255,255,0.04);}
+.stTabs [role="tab"][aria-selected="true"] {
+  color: #f6e8c8 !important; background: linear-gradient(180deg, rgba(217,178,106,0.16), rgba(217,178,106,0.05));
+  border-color: rgba(217,178,106,0.6) !important;
+  box-shadow: 0 0 18px rgba(217,178,106,0.22), inset 0 0 10px rgba(217,178,106,0.08);
+}
+.stTabs [role="tabpanel"] {padding-top: 1.2rem;}
+
+/* ---------- buttons ---------- */
+.stButton > button, .stDownloadButton > button {
+  border-radius: 12px; border: 1px solid rgba(217,178,106,0.45); color: #f0e2c2;
+  background: linear-gradient(180deg, rgba(30,44,45,0.9), rgba(17,27,28,0.9));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.05);
+}
+.stButton > button:hover {border-color: #d9b26a; color: #fff3da; box-shadow: 0 0 16px rgba(217,178,106,0.25);}
+.stButton > button[kind="primary"], [data-testid="stBaseButton-primary"] {
+  background: linear-gradient(180deg, rgba(217,178,106,0.30), rgba(217,178,106,0.10)) !important;
+  border: 1px solid #d9b26a !important; color: #fff3da !important; box-shadow: 0 0 22px rgba(217,178,106,0.25);
+}
+
+/* ---------- sidebar ---------- */
+[data-testid="stSidebar"] {
+  background: linear-gradient(180deg, rgba(14,23,24,0.97), rgba(9,15,16,0.98));
+  border-right: 1px solid rgba(255,255,255,0.06);
+}
+[data-testid="stSidebar"] h2 {font-size: 1.02rem !important; color: #d9b26a; text-transform: uppercase; letter-spacing: .08em;}
+[data-testid="stFileUploaderDropzone"] {border-radius: 16px; border: 1px dashed rgba(217,178,106,0.45); background: rgba(217,178,106,0.04);}
+[data-testid="stAlert"] {border-radius: 16px;}
+[data-testid="stMultiSelectTagsContainer"] > span > span {
+  background: rgba(217,178,106,0.14) !important; border: 1px solid rgba(217,178,106,0.55); border-radius: 8px !important;}
+[data-testid="stMultiSelectTagsContainer"] > span > span * {color: #f6e8c8 !important; fill: #f6e8c8 !important;}
+.st-key-levers, [class*="st-key-panel_"] {
+  background: linear-gradient(155deg, rgba(42,68,68,0.50) 0%, rgba(18,29,30,0.78) 70%);
+  border: 1px solid rgba(255,255,255,0.075); border-radius: 20px; padding: 18px 18px 14px;
+  box-shadow: 0 14px 34px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.05);
+}
+.st-key-levers h5 {color: #d9b26a; font-weight: 500 !important;}
+[class*="st-key-panel_"] {height: 100%;}
+.st-key-galaxy_chart, .st-key-galaxy_chart [data-testid="stPlotlyChart"] {
+  background: radial-gradient(520px 420px at 12% 50%, rgba(98,80,200,0.16), transparent 65%),
+              radial-gradient(700px 520px at 70% 50%, rgba(60,201,165,0.06), transparent 70%),
+              linear-gradient(160deg, rgba(10,16,17,0.92), rgba(16,26,27,0.92)) !important;
+  border-radius: 22px;
+}
+.legend-row {color:#8ea3a1; font-size:.8rem; margin: 6px 4px 18px;}
+.seg-title {font-size: 1.6rem; color:#f2f6f5; margin: 6px 0 12px; line-height:1.2;}
+.tiles {display:grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px;}
+.tile {border-radius: 14px; padding: 10px 12px; background: rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.07);}
+.tv {font-size: 1.25rem; color:#f2f6f5;}
+.tl {font-size: .78rem; color:#8ea3a1;}
+.focus {margin-top: 12px; border-radius: 14px; padding: 12px 14px; background: rgba(255,255,255,0.03);
+  border:1px solid rgba(255,255,255,0.07); color:#c9d6d4; font-size:.9rem;}
+.focus ul {margin: 6px 0 6px 18px; padding:0;} .focus li {margin: 2px 0; color:#a9bbb9;}
+[data-testid="stButtonGroup"] button {border-radius: 12px !important;}
+
+/* ---------- custom components ---------- */
+.topbar {display:flex; align-items:center; justify-content:space-between; gap:16px; margin: 0 0 18px; flex-wrap: wrap;}
+.brand {display:flex; align-items:center; gap:12px;}
+.brand-name {font-size: 1.05rem; line-height: 1.15; color:#eef3f2;}
+.brand-name b {color:#d9b26a; font-weight:600;}
+.brand-name span {display:block; font-size: .82rem; color:#9fb2b0;}
+.crumb {padding: 9px 18px; border-radius: 14px; color:#c9d6d4; font-size: .88rem;
+  background: rgba(20,32,33,0.75); border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.02), 0 8px 22px rgba(0,0,0,0.3);}
+.hero {display:grid; grid-template-columns: 1.15fr 1fr; gap: 18px; padding: 22px 24px; margin-bottom: 18px;}
+@media (max-width: 900px) {.hero {grid-template-columns: 1fr;}}
+.eyebrow {color:#d9b26a; font-size:.95rem; display:flex; gap:8px; align-items:center;}
+.hero-title {font-size: 1.85rem; line-height:1.25; color:#f2f6f5; margin: 10px 0 14px; font-weight: 400;}
+.hero-title em {font-style: normal; color:#f3dfb4;}
+.status-box {border:1px solid rgba(255,255,255,0.08); border-radius:14px; padding: 10px 14px; color:#9fb2b0; font-size:.88rem;}
+.status-box b {color:#e6ecea; font-weight:500;}
+.chip {display:inline-block; padding: 2px 10px; border-radius: 8px; font-size: .78rem; margin-right: 8px;
+  color:#bff3e3; background: rgba(60,201,165,0.12); border: 1px solid rgba(60,201,165,0.45);}
+.chip.gold {color:#f6e8c8; background: rgba(217,178,106,0.12); border-color: rgba(217,178,106,0.55);}
+.chip.red {color:#ffd2d2; background: rgba(235,98,99,0.12); border-color: rgba(235,98,99,0.5);}
+.gauge {border-radius: 18px; padding: 18px 20px; position: relative; overflow: hidden;
+  background: radial-gradient(400px 180px at 0% 100%, rgba(235,98,99,0.10), transparent 70%),
+              linear-gradient(160deg, rgba(10,16,17,0.9), rgba(22,34,35,0.85));
+  border: 1px solid rgba(255,255,255,0.07);}
+.gauge-head {display:flex; justify-content:space-between; align-items:center; color:#f3dfb4; font-size: 1.05rem;}
+.gauge-row {display:flex; align-items:flex-end; justify-content:space-between; gap: 12px; margin-top: 8px;}
+.gauge-big {font-size: 3rem; line-height: 1; color:#f6f9f8; font-weight: 300;}
+.gauge-sub {font-size: .85rem; color:#8ea3a1; margin-left: 10px;}
+.gauge-sub .up {color:#3cc9a5;} .gauge-sub .down {color:#eb6263;}
+.feature {padding: 20px 22px; height: 100%;}
+.feature h4 {margin: 8px 0 6px; font-size: 1.1rem;}
+.feature p {color:#9fb2b0; font-size: .92rem; margin:0;}
+.feature .num {color:#d9b26a; font-size: .85rem; letter-spacing:.1em;}
+.orb {width: 150px; height: 150px; border-radius: 50%; margin: 6px auto 0;
+  background: radial-gradient(circle at 35% 30%, #e9dcff 0%, #a98bf0 22%, #5b45b8 50%, #1a1640 78%);
+  box-shadow: 0 0 0 10px rgba(90,70,180,0.10), 0 0 0 26px rgba(60,201,165,0.05), 0 0 80px rgba(152,135,239,0.45);}
+.landing {display:grid; grid-template-columns: 1.6fr 1fr; gap: 24px; align-items:center; padding: 30px 32px; margin-bottom: 18px;}
+@media (max-width: 900px) {.landing {grid-template-columns: 1fr;}}
+.landing h1 {font-size: 2.3rem; margin: 6px 0 10px; font-weight: 300 !important;}
+.landing p {color:#a9bbb9; font-size: 1rem;}
 </style>""", unsafe_allow_html=True)
 
 PRIVACY = ("🔒 **Public classroom app — do not upload confidential or personal data.** Files are processed "
            "in memory for your session only; they are not saved, shared with other users or sent anywhere.")
 
+LOGO_SVG = """<svg width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+<path d="M14 4h12v6h6a4 4 0 0 1 4 4v12h-6v6a4 4 0 0 1-4 4H14v-6H8a4 4 0 0 1-4-4V14h6V8a4 4 0 0 1 4-4z"
+ stroke="#d9b26a" stroke-width="2.2" fill="none"/>
+<path d="M20 12l2.2 5.8L28 20l-5.8 2.2L20 28l-2.2-5.8L12 20l5.8-2.2z" fill="#f3dfb4"/></svg>"""
+
+
+def topbar(crumb: str | None = None):
+    """Brand bar with an optional breadcrumb pill (text is HTML-escaped)."""
+    pill = f'<div class="crumb">{html.escape(crumb)}</div>' if crumb else ""
+    st.markdown(f'<div class="topbar"><div class="brand">{LOGO_SVG}<div class="brand-name"><b>Profit</b> '
+                f'Intelligence<span>Decision Support Platform</span></div></div>{pill}</div>',
+                unsafe_allow_html=True)
+
 
 def style(fig: go.Figure, height: int = 380, title: str | None = None) -> go.Figure:
-    fig.update_layout(height=height, margin=dict(l=10, r=10, t=50 if title else 20, b=10), barcornerradius=4,
-                      title=dict(text=title, font=dict(size=15)) if title else None,
-                      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-                      hoverlabel=dict(font_size=13), bargap=0.25)
-    fig.update_xaxes(showgrid=False, zeroline=False)
-    fig.update_yaxes(gridcolor="rgba(128,128,128,0.18)", zeroline=True, zerolinecolor="rgba(128,128,128,0.45)")
+    fig.update_layout(
+        height=height, margin=dict(l=18, r=22, t=64 if title else 28, b=18), barcornerradius=4,
+        title=dict(text=title, font=dict(size=15, color=INK, family=FONT), x=0.02, y=0.97) if title else None,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family=FONT, color=INK_2, size=12),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(color=INK_2)),
+        hoverlabel=dict(font_size=13, bgcolor="#132022", bordercolor=GOLD, font=dict(color=INK, family=FONT)),
+        bargap=0.28)
+    fig.update_xaxes(showgrid=False, zeroline=False, linecolor="rgba(255,255,255,0.12)", tickfont=dict(color=INK_2),
+                     title_font=dict(color=INK_2), automargin=True)
+    fig.update_yaxes(gridcolor="rgba(255,255,255,0.06)", zeroline=True, zerolinecolor="rgba(255,255,255,0.22)",
+                     tickfont=dict(color=INK_2), title_font=dict(color=INK_2), automargin=True)
     return fig
 
 
 def show(fig):
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+    st.plotly_chart(fig, width="stretch", theme=None, config={"displaylogo": False})
 
 
 def lakh(v):
@@ -116,7 +288,7 @@ def load_upload():
             st.session_state["load_error"] = (f"The file could not be processed ({type(e).__name__}). "
                                               "Please check that it is a valid order CSV.")
     if "load_error" in st.session_state:
-        st.title("📊 Profitability Decision Support")
+        topbar("Upload check")
         st.error(f"**This file cannot be analysed.** {st.session_state['load_error']}")
         st.markdown("Upload a corrected file (it replaces this one), or remove it to see the expected format.")
         expected_columns_table()
@@ -134,19 +306,26 @@ def expected_columns_table():
 
 
 def landing_page():
-    st.title("📊 Profitability Decision Support")
+    topbar("Profitability decision support · waiting for data")
     st.markdown(
-        "Sales are strong but profit is disappointing? This tool shows **what is driving profitability**, "
-        "**where to intervene**, and **which actions could reach your profit target**.")
+        '<div class="glass landing"><div>'
+        '<div class="eyebrow">✦ Profitability Decision Support</div>'
+        '<h1>Turn strong sales into strong profit</h1>'
+        '<p>Sales are strong but profit is disappointing? This tool shows <b>what is driving profitability</b>, '
+        '<b>where to intervene</b>, and <b>which actions could reach your profit target</b>.</p>'
+        '</div><div><div class="orb"></div></div></div>', unsafe_allow_html=True)
     st.info("⬅️ **To begin, upload your order data (CSV) using the panel on the left.** "
             "Nothing is analysed until you upload a file.")
-    c1, c2, c3 = st.columns(3)
-    c1.markdown("**1. Diagnose**  \nKPIs, profit bridge and profitability by campaign, product, category, "
-                "channel, city, discount depth and delivery performance.")
-    c2.markdown("**2. Simulate**  \nChange discount policy, returns, delivery and costs; compare scenarios "
-                "with today's results.")
-    c3.markdown("**3. Decide**  \nGoal-seek a profit or margin target and see interventions ranked by "
-                "estimated impact and effort.")
+    cards = [("01", "Diagnose", "KPIs, profit bridge and profitability by campaign, product, category, channel, "
+                                "city, discount depth and delivery performance."),
+             ("02", "Simulate", "Change discount policy, returns, delivery and costs; compare scenarios with "
+                                "today's results."),
+             ("03", "Decide", "Goal-seek a profit or margin target and see interventions ranked by estimated "
+                              "impact and effort.")]
+    for col, (num, head, body) in zip(st.columns(3), cards):
+        col.markdown(f'<div class="glass feature"><div class="num">{num}</div><h4>{head}</h4><p>{body}</p></div>',
+                     unsafe_allow_html=True)
+    st.write("")
     st.warning(PRIVACY)
     expected_columns_table()
 
@@ -246,17 +425,392 @@ def bridge_chart(k: dict, title="Profit bridge: from list-price sales to contrib
         x=[s[0] for s in steps], y=lakh([s[1] for s in steps]),
         measure=["absolute"] + ["relative"] * (len(steps) - 2) + ["total"],
         text=[an.inr(s[1]) for s in steps], textposition="outside",
-        decreasing=dict(marker=dict(color=RED)), increasing=dict(marker=dict(color=BLUE)),
-        totals=dict(marker=dict(color=GREEN if k["profit"] >= 0 else RED)),
+        decreasing=dict(marker=dict(color=NEG)), increasing=dict(marker=dict(color=POS)),
+        totals=dict(marker=dict(color=GOLD if k["profit"] >= 0 else RED)),
         connector=dict(line=dict(color="rgba(128,128,128,0.4)", width=1)),
         hovertemplate="%{x}: %{text}<extra></extra>"))
     fig.update_yaxes(title="₹ lakh")
     return style(fig, 420, title)
 
 
+def dot_sparkline(values: np.ndarray, width: int = 300, height: int = 64) -> str:
+    """Dotted column sparkline (inline SVG) - each column's dot count encodes the value."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)][-60:]
+    if len(v) < 2:
+        return ""
+    lo, hi = v.min(), v.max()
+    levels = np.round(1 + 9 * ((v - lo) / (hi - lo) if hi > lo else np.full(len(v), 0.5))).astype(int)
+    step = width / len(v)
+    r = max(1.1, min(2.0, step / 3))
+    dots = []
+    for i, n in enumerate(levels):
+        x = i * step + step / 2
+        color = GOLD if i == len(v) - 1 else ("#5c6f6e" if n < 6 else "#93a6a4")
+        for j in range(n):
+            dots.append(f'<circle cx="{x:.1f}" cy="{height - 3 - j * 6.2:.1f}" r="{r:.1f}" fill="{color}"/>')
+    return (f'<svg width="100%" height="{height}" viewBox="0 0 {width} {height}" preserveAspectRatio="none" '
+            f'role="img" aria-label="Profit margin trend">{"".join(dots)}</svg>')
+
+
+def hero(f: pd.DataFrame, k: dict, ref: dict | None):
+    """Headline panel (all values computed from the current selection)."""
+    m = k["margin"]
+    if not np.isfinite(m):
+        return
+    badge, cls = ("Strong", "") if m >= 0.20 else (("Moderate", "gold") if m >= 0.10 else ("Weak", "red"))
+    leak = {"Discounts": k["discount"], "Returns (reversed sales + handling)": k["returned_sales"] + k["return_handling"],
+            "Delivery cost": k["delivery"]}
+    leak_name = max(leak, key=leak.get)
+    period = "All orders in the file"
+    trend = ""
+    if "order_date" in f and f["order_date"].notna().sum() > 1:
+        d = f[f["order_date"].notna()]
+        period = f"Orders dated <b>{d['order_date'].min():%d %b %Y}</b> to <b>{d['order_date'].max():%d %b %Y}</b>"
+        span = (d["order_date"].max() - d["order_date"].min()).days
+        g = d.groupby(pd.Grouper(key="order_date", freq="W-MON" if span > 62 else "D"))[["profit", "net_sales"]].sum()
+        g = g[g["net_sales"] > 0]
+        trend = dot_sparkline((g["profit"] / g["net_sales"]).to_numpy())
+    if ref is not None:
+        dm = (m - ref["margin"]) * 100
+        sub = f'<span class="{"up" if dm >= 0 else "down"}">{dm:+.1f} pp</span> vs all orders'
+    else:
+        sub = "on net sales"
+    raw = f"""
+<div class="glass hero">
+  <div>
+    <div class="eyebrow">✦ Profitability overview</div>
+    <div class="hero-title">Contribution profit <em>{html.escape(an.inr(k['profit']))}</em><br>
+      on {html.escape(an.inr(k['net_sales']))} net sales</div>
+    <div class="status-box"><span class="chip">Active</span>{period} · <b>{k['orders']:,}</b> orders<br>
+      Biggest controllable leakage: <b>{html.escape(leak_name)}</b>
+      ({leak[leak_name] / k['gross'] * 100:.1f}% of gross sales)</div>
+  </div>
+  <div class="gauge">
+    <div class="gauge-head"><span>Profit margin</span><span class="chip {cls}" title="Strong ≥ 20%, Moderate 10–20%,
+      Weak &lt; 10% (margin on net sales)">{badge}</span></div>
+    <div class="gauge-row">
+      <div><span class="gauge-big">{m * 100:.1f}%</span><span class="gauge-sub">{sub}</span></div>
+      <div style="flex:1; max-width:320px">{trend}</div>
+    </div>
+  </div>
+</div>"""
+    st.markdown(" ".join(line.strip() for line in raw.splitlines()), unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Profit constellation ("solar system" view)
+# ---------------------------------------------------------------------------
+GALAXY_DIMS = ["campaign", "category", "product", "channel", "city", "discount_band", "delay_band"]
+DIM_ICON = {"campaign": "📣", "category": "🗂️", "product": "📦", "channel": "🛒", "city": "📍",
+            "discount_band": "🏷️", "delay_band": "🚚"}
+DIM_PLURAL = {"campaign": "Campaigns", "category": "Categories", "product": "Products", "channel": "Sales channels",
+              "city": "Cities", "discount_band": "Discount bands", "delay_band": "Delivery-delay bands"}
+AMBER = "#e9a23b"
+MAX_FAN = 18
+
+
+def margin_tier(m: float) -> tuple[str, str, int]:
+    """(label, colour, bars) - colour is always paired with a text label and bar count."""
+    if m is None or not np.isfinite(m):
+        return "No data", GREY, 0
+    if m >= 0.20:
+        return "Strong", TEAL, 3
+    if m >= 0.10:
+        return "Moderate", GOLD, 2
+    if m >= 0:
+        return "Weak", AMBER, 1
+    return "Loss-making", RED, 1
+
+
+def _rgba(hex_color: str, a: float) -> str:
+    h = hex_color.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+
+def _rounded_rect(x0, y0, x1, y1, rx, ry):
+    return (f"M {x0 + rx},{y0} L {x1 - rx},{y0} Q {x1},{y0} {x1},{y0 + ry} L {x1},{y1 - ry} Q {x1},{y1} {x1 - rx},{y1} "
+            f"L {x0 + rx},{y1} Q {x0},{y1} {x0},{y1 - ry} L {x0},{y0 + ry} Q {x0},{y0} {x0 + rx},{y0} Z")
+
+
+def galaxy_cards(f: pd.DataFrame) -> list[dict]:
+    dims = {d: an.DIMENSIONS[d] for d in GALAXY_DIMS if d in f and f[d].notna().any()}
+    ds = memo("galaxy_strength", lambda: an.driver_strength(f, dims))
+    cards = []
+    for _, r in ds.iterrows():
+        cards.append({"dim": r["dim"], "label": r["Dimension"], "n": int(r["Segments"]),
+                      "disp": float(r["Margin dispersion (pp)"]), "worst": str(r["Worst segment"]),
+                      "worst_m": float(r["Worst margin"])})
+    return cards[:7]
+
+
+def galaxy_figure(k: dict, cards: list[dict], sel_dim: str, t: pd.DataFrame, sel_seg: str | None,
+                  W: int = 800, H: int = 660) -> go.Figure:
+    ux, uy = W / 100, H / 100  # pixels per axis unit (approximate; keeps rings round)
+    ox, oy = 11.5, 50.0
+    fig = go.Figure()
+    rng = np.random.default_rng(11)  # decorative only (star field / particle ring)
+
+    def deco(**kw):
+        fig.add_trace(go.Scatter(hoverinfo="skip", showlegend=False, **kw))
+
+    deco(x=rng.uniform(0, 100, 150), y=rng.uniform(0, 100, 150), mode="markers",
+         marker=dict(size=rng.uniform(1, 2.6, 150), color="rgba(220,235,230,0.22)"))
+    for size, a in ((900, 0.05), (640, 0.06), (420, 0.08)):  # orbit rings
+        deco(x=[ox], y=[oy], mode="markers",
+             marker=dict(size=size, color="rgba(0,0,0,0)", line=dict(color=f"rgba(170,205,195,{a})", width=1)))
+    # glowing particle ring around the planet
+    ang = rng.uniform(0, 2 * np.pi, 260)
+    rad = rng.normal(76, 6, 260)
+    deco(x=ox + rad * np.cos(ang) / ux, y=oy + rad * np.sin(ang) / uy, mode="markers",
+         marker=dict(size=rng.uniform(1.5, 3.4, 260),
+                     color=np.where(rng.random(260) < 0.5, "rgba(152,135,239,0.55)", "rgba(60,201,165,0.45)")))
+    for size, a in ((210, 0.06), (165, 0.10), (130, 0.18)):  # glow
+        deco(x=[ox], y=[oy], mode="markers", marker=dict(size=size, color=f"rgba(152,135,239,{a})", line=dict(width=0)))
+
+    # --- connections planet -> dimension cards
+    n = len(cards)
+    gap = min(13.5, 72 / max(n - 1, 1))
+    cx, cw, ch = 34.0, 15.0, 9.0
+    ys = [50 + (n - 1) / 2 * gap - i * gap for i in range(n)]
+    shapes, ann = [], []
+    for c, cy in zip(cards, ys):
+        sel = c["dim"] == sel_dim
+        shapes.append(dict(type="path", layer="below",
+                           path=f"M {ox + 52 / ux},{oy} C {ox + 14},{oy} {cx - cw / 2 - 6},{cy} {cx - cw / 2},{cy}",
+                           line=dict(color=GOLD if sel else "rgba(170,200,192,0.35)", width=2 if sel else 1.2)))
+    # --- fan from the selected card to its segments
+    sel_y = next((cy for c, cy in zip(cards, ys) if c["dim"] == sel_dim), 50)
+    fan = t.sort_values("net_sales", ascending=False).head(MAX_FAN).sort_values("margin", ascending=False)
+    m = len(fan)
+    # nodes evenly spaced in height along an elliptical arc (keeps labels from colliding)
+    span = min(44.0, 3.2 * (m - 1)) if m > 1 else 0.0
+    ny = np.linspace(50 + span, 50 - span, m) if m > 1 else np.array([50.0])
+    nx = 57 + 12 * np.sqrt(np.clip(1 - ((ny - 50) / 47) ** 2, 0, 1))
+    ay = np.linspace(97, 3, 120)
+    deco(x=57 + 12 * np.sqrt(np.clip(1 - ((ay - 50) / 47) ** 2, 0, 1)), y=ay, mode="lines",
+         line=dict(color="rgba(217,178,106,0.18)", width=1, shape="spline"))
+    max_share = max(float(fan["net_sales"].max()), 1.0) if m else 1.0
+    for (_, r), x1, y1 in zip(fan.iterrows(), nx, ny):
+        _, col, _ = margin_tier(r["margin"])
+        w = 0.8 + 3.2 * float(r["net_sales"]) / max_share
+        shapes.append(dict(type="path", layer="below",
+                           path=f"M {cx + cw / 2},{sel_y} C {cx + cw / 2 + 7},{sel_y} {x1 - 8},{y1} {x1},{y1}",
+                           line=dict(color=_rgba(col, 0.75), width=w)))
+
+    # --- dimension cards
+    for c, cy in zip(cards, ys):
+        sel = c["dim"] == sel_dim
+        x0, x1, y0, y1 = cx - cw / 2, cx + cw / 2, cy - ch / 2, cy + ch / 2
+        if sel:
+            shapes.append(dict(type="path", path=_rounded_rect(x0 - 0.5, y0 - 0.8, x1 + 0.5, y1 + 0.8, 1.6, 2.2),
+                               line=dict(color="rgba(217,178,106,0.25)", width=6), fillcolor="rgba(0,0,0,0)"))
+        shapes.append(dict(type="path", path=_rounded_rect(x0, y0, x1, y1, 1.4, 2.0),
+                           line=dict(color=GOLD if sel else "rgba(255,255,255,0.12)", width=1.6 if sel else 1),
+                           fillcolor="rgba(217,178,106,0.10)" if sel else "rgba(22,35,36,0.92)"))
+        ann.append(dict(x=x0 + 1.2, y=cy, xanchor="left", yanchor="middle", showarrow=False, align="left",
+                        text=(f"{DIM_ICON.get(c['dim'], '◆')} <b style='font-size:19px;color:#f2f6f5'>{c['n']}</b><br>"
+                              f"<span style='font-size:11px;color:{'#f3dfb4' if sel else INK_2}'>"
+                              f"{DIM_PLURAL.get(c['dim'], c['label'])}</span>")))
+    fig.add_trace(go.Scatter(
+        x=[cx] * n, y=ys, mode="markers", showlegend=False,
+        marker=dict(symbol="square", size=int(cw * ux * 0.95), color="rgba(0,0,0,0.01)"),
+        customdata=[["dim", c["dim"]] for c in cards],
+        text=[f"<b>{html.escape(c['label'])}</b>: {c['n']} segments<br>Margin spread {c['disp']:.1f} pp<br>"
+              f"Weakest: {html.escape(c['worst'])} ({c['worst_m'] * 100:.1f}%)<br><i>Click to explore</i>"
+              for c in cards],
+        hovertemplate="%{text}<extra></extra>"))
+
+    # --- segment nodes and labels
+    if m:
+        cols, sizes, hover = [], [], []
+        for (_, r), x1, y1 in zip(fan.iterrows(), nx, ny):
+            lab, col, bars = margin_tier(r["margin"])
+            name = str(r[sel_dim])
+            is_sel = name == sel_seg
+            cols.append(col)
+            sizes.append(16 if is_sel else 10)
+            short = name if len(name) <= 20 else name[:19] + "…"
+            ann.append(dict(
+                x=x1 + 1.4, y=y1, xanchor="left", yanchor="middle", showarrow=False, align="left",
+                text=(f"<span style='font-size:12.5px;color:{'#f6e8c8' if is_sel else INK}'>{html.escape(short)}</span><br>"
+                      f"<span style='font-size:9.5px;color:{INK_2}'>MARGIN {r['margin'] * 100:.1f}%  </span>"
+                      f"<span style='font-size:9px;color:{col}'>{'▮' * bars}</span>"
+                      f"<span style='font-size:9px;color:#33403f'>{'▮' * (3 - bars)}</span>")))
+            late = f"<br>Late deliveries {r['late_rate'] * 100:.1f}%" if "late_rate" in r and pd.notna(r.get("late_rate")) else ""
+            hover.append(f"<b>{html.escape(name)}</b> · {lab}<br>Profit {an.inr(r['profit'])} · margin "
+                         f"{r['margin'] * 100:.1f}%<br>Net sales {an.inr(r['net_sales'])} · {int(r['orders']):,} orders"
+                         f"<br>Discount {r['discount_rate'] * 100:.1f}% · returns {r['return_rate'] * 100:.1f}%{late}"
+                         f"<br><i>Click for details</i>")
+        glow = [i for i, (_, r) in enumerate(fan.iterrows()) if str(r[sel_dim]) == sel_seg]
+        if glow:
+            deco(x=[nx[glow[0]]], y=[ny[glow[0]]], mode="markers",
+                 marker=dict(size=34, color="rgba(217,178,106,0.18)", line=dict(width=0)))
+        fig.add_trace(go.Scatter(
+            x=nx, y=ny, mode="markers", showlegend=False,
+            marker=dict(size=sizes, color="#f3dfb4", line=dict(color=cols, width=3)),
+            customdata=[["seg", str(v)] for v in fan[sel_dim]], text=hover, hovertemplate="%{text}<extra></extra>"))
+        if len(t) > m:
+            ann.append(dict(x=57, y=1.5, showarrow=False, text=f"+{len(t) - m} smaller segments not shown",
+                            font=dict(size=10, color=INK_2)))
+
+    # --- the planet (core) and its labels
+    fig.add_trace(go.Scatter(
+        x=[ox], y=[oy], mode="markers", showlegend=False, customdata=[["orb", ""]],
+        marker=dict(size=96, color="#24195e", gradient=dict(type="radial", color="#d9c9ff"),
+                    line=dict(color="rgba(233,220,255,0.35)", width=1)),
+        hovertemplate=(f"<b>All selected orders</b><br>Profit {an.inr(k['profit'])} · margin {an.pct(k['margin'])}"
+                       f"<br>Net sales {an.inr(k['net_sales'])} · {k['orders']:,} orders<extra></extra>")))
+    tl, tcol, tb = margin_tier(k["margin"])
+    ann += [
+        dict(x=ox, y=oy + 130 / uy, showarrow=False, align="center",
+             text=f"<span style='font-size:13px;color:{INK}'><b>Contribution profit</b></span><br>"
+                  f"<span style='font-size:13px;color:#f3dfb4'><b>{an.inr(k['profit'])}</b></span>"
+                  f"<span style='font-size:12px;color:{INK_2}'> of {an.inr(k['net_sales'])}</span>"),
+        dict(x=ox, y=oy - 118 / uy, showarrow=False, bgcolor="rgba(20,32,33,0.9)", bordercolor="rgba(255,255,255,0.25)",
+             borderwidth=1, borderpad=3, font=dict(size=10, color=INK),
+             text=f"MARGIN {k['margin'] * 100:.1f}%"),
+        dict(x=ox, y=oy - 148 / uy, showarrow=False, font=dict(size=11),
+             text=f"<span style='color:{tcol}'>{'▮' * tb}</span><span style='color:#33403f'>{'▮' * (3 - tb)}</span>"
+                  f"<span style='color:{INK_2}'> {tl}</span>"),
+    ]
+    fig.update_layout(
+        height=H, margin=dict(l=0, r=0, t=0, b=0), shapes=shapes, annotations=ann, showlegend=False,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", dragmode=False, hovermode="closest",
+        font=dict(family=FONT, color=INK), hoverlabel=dict(bgcolor="#132022", bordercolor=GOLD,
+                                                           font=dict(color=INK, family=FONT, size=12)),
+        xaxis=dict(range=[0, 100], visible=False, fixedrange=True),
+        yaxis=dict(range=[0, 100], visible=False, fixedrange=True))
+    return fig
+
+
+def _apply_galaxy_click():
+    """Turn a click on the constellation into a dimension / segment selection (before widgets render)."""
+    try:
+        pts = st.session_state["galaxy_chart"]["selection"]["points"]
+    except (KeyError, TypeError, AttributeError):
+        return
+    sig = repr(pts)
+    if sig == st.session_state.get("_gal_sig"):
+        return
+    st.session_state["_gal_sig"] = sig
+    if not pts:
+        return
+    cd = pts[0].get("customdata")
+    if isinstance(cd, (list, tuple)) and len(cd) == 2:
+        if cd[0] == "dim":
+            st.session_state["gal_dim"] = cd[1]
+            st.session_state.pop("gal_seg", None)
+        elif cd[0] == "seg":
+            st.session_state["gal_seg"] = cd[1]
+
+
+def segment_focus(r: pd.Series, k: dict) -> tuple[str, list[str]]:
+    """Rule-based reading of a segment versus the overall business (no causal claim)."""
+    notes = []
+    if r["discount_rate"] - k["discount_rate"] > 0.03:
+        notes.append(f"Discounts are deeper than average ({an.pct(r['discount_rate'])} vs {an.pct(k['discount_rate'])}).")
+    if r["return_rate"] - k["return_rate"] > 0.02:
+        notes.append(f"Returns are above average ({an.pct(r['return_rate'])} vs {an.pct(k['return_rate'])}).")
+    if "late_rate" in r and pd.notna(r["late_rate"]) and "late_rate" in k and r["late_rate"] - k["late_rate"] > 0.05:
+        notes.append(f"Late deliveries are above average ({an.pct(r['late_rate'])} vs {an.pct(k['late_rate'])}).")
+    if r["net_sales"] > 0 and r["cogs"] / r["net_sales"] - k["cogs"] / k["net_sales"] > 0.05:
+        notes.append(f"Product cost takes {an.pct(r['cogs'] / r['net_sales'])} of net sales "
+                     f"(vs {an.pct(k['cogs'] / k['net_sales'])} overall).")
+    if r["margin"] < 0:
+        head = "Stop the losses"
+    elif notes:
+        head = "Fix the leakage"
+    elif r["margin"] >= k["margin"]:
+        head = "Protect and grow"
+        notes.append("Margin is at or above the overall level with no unusual leakage.")
+    else:
+        head = "Review the mix"
+        notes.append("Margin is below average without a single dominant cause.")
+    return head, notes[:3]
+
+
+def galaxy_section(f: pd.DataFrame, k: dict):
+    cards = galaxy_cards(f)
+    if not cards:
+        return
+    _apply_galaxy_click()
+    dims = [c["dim"] for c in cards]
+    if st.session_state.get("gal_dim") not in dims:
+        st.session_state["gal_dim"] = dims[0]
+    labels = {c["dim"]: f"{DIM_ICON.get(c['dim'], '')} {c['label']}" for c in cards}
+    st.markdown("<div class='eyebrow'>🪐 Profit constellation — the business at the centre, its segments in orbit</div>",
+                unsafe_allow_html=True)
+    sel_dim = st.segmented_control("Explore by", dims, format_func=labels.get, key="gal_dim",
+                                   label_visibility="collapsed") or dims[0]
+    t = memo(f"seg_{sel_dim}", lambda: an.segment_table(f, sel_dim))
+    t = t[t["orders"] > 0].copy()
+    t[sel_dim] = t[sel_dim].astype(str)
+    names = t.sort_values("margin")[sel_dim].tolist()
+    if st.session_state.get("gal_seg") not in names:
+        st.session_state["gal_seg"] = names[0]  # default: weakest segment
+    c1, c2 = st.columns([2.15, 1], gap="medium")
+    with c2, st.container(key="panel_galaxy"):
+        sel_seg = st.selectbox("Segment", names, key="gal_seg", label_visibility="collapsed")
+        r = t[t[sel_dim] == sel_seg].iloc[0]
+        lab, col, bars = margin_tier(r["margin"])
+        dm = (r["margin"] - k["margin"]) * 100
+        trend = ""
+        if "order_date" in f and f["order_date"].notna().any():
+            d = f[(f[sel_dim].astype(str) == sel_seg) & f["order_date"].notna()]
+            if len(d) > 1:
+                span = (d["order_date"].max() - d["order_date"].min()).days
+                g = d.groupby(pd.Grouper(key="order_date", freq="W-MON" if span > 62 else "D"))[
+                    ["profit", "net_sales"]].sum()
+                g = g[g["net_sales"] > 0]
+                trend = dot_sparkline((g["profit"] / g["net_sales"]).to_numpy(), width=260, height=48)
+        head, notes = segment_focus(r, k)
+        chip_cls = {"Strong": "", "Moderate": "gold"}.get(lab, "red")
+        late = (f"<div class='tile'><div class='tv'>{an.pct(r['late_rate'])}</div><div class='tl'>Late deliveries</div></div>"
+                if "late_rate" in r and pd.notna(r["late_rate"]) else "")
+        rating = (f"<div class='tile'><div class='tv'>{r['avg_rating']:.2f}</div><div class='tl'>Avg rating</div></div>"
+                  if "avg_rating" in r and pd.notna(r["avg_rating"]) else "")
+        panel = f"""
+<div class="seg-panel">
+<div class="eyebrow">{DIM_ICON.get(sel_dim, '◆')} {html.escape(an.DIMENSIONS[sel_dim])}</div>
+<div class="seg-title">{html.escape(sel_seg)}</div>
+<div class="status-box"><span class="chip {chip_cls}">{lab}</span>{an.pct(r['net_sales_share'])} of net sales ·
+<b>{int(r['orders']):,}</b> orders</div>
+<div class="gauge" style="margin-top:12px">
+<div class="gauge-head"><span>Profit margin</span><span class="chip {chip_cls}">{'▮' * bars}{'▯' * (3 - bars)}</span></div>
+<div class="gauge-row"><div><span class="gauge-big" style="font-size:2.4rem">{r['margin'] * 100:.1f}%</span>
+<span class="gauge-sub"><span class="{'up' if dm >= 0 else 'down'}">{dm:+.1f} pp</span> vs overall</span></div></div>
+<div style="margin-top:6px">{trend}</div>
+</div>
+<div class="tiles">
+<div class="tile"><div class="tv">{html.escape(an.inr(r['profit']))}</div><div class="tl">Contribution profit</div></div>
+<div class="tile"><div class="tv">{html.escape(an.inr(r['net_sales']))}</div><div class="tl">Net sales</div></div>
+<div class="tile"><div class="tv">{an.pct(r['return_rate'])}</div><div class="tl">Return rate</div></div>
+<div class="tile"><div class="tv">{an.pct(r['discount_rate'])}</div><div class="tl">Average discount</div></div>
+{late}{rating}
+</div>
+<div class="focus"><div class="eyebrow">✧ Analysis</div><b>{head}</b>
+<ul>{''.join(f'<li>{html.escape(n_)}</li>' for n_ in notes)}</ul>
+<span class="tl">Rule-based comparison with the overall business; an association, not proof of cause.</span></div>
+</div>"""
+        st.markdown(" ".join(line.strip() for line in panel.splitlines()), unsafe_allow_html=True)
+    with c1:
+        fig = galaxy_figure(k, cards, sel_dim, t, sel_seg)
+        st.plotly_chart(fig, width="stretch", theme=None, key="galaxy_chart", on_select="rerun",
+                        selection_mode="points", config={"displaylogo": False, "displayModeBar": False})
+        st.markdown(
+            f"<div class='legend-row'>Line colour = segment margin: "
+            f"<span style='color:{TEAL}'>▮▮▮</span> Strong ≥ 20% · <span style='color:{GOLD}'>▮▮</span> Moderate 10–20% · "
+            f"<span style='color:{AMBER}'>▮</span> Weak 0–10% · <span style='color:{RED}'>▮</span> Loss-making &lt; 0%. "
+            f"Line thickness = share of net sales. Click a card or a planet-node to explore.</div>",
+            unsafe_allow_html=True)
+
+
 def tab_overview(f: pd.DataFrame, full: pd.DataFrame, filtered: bool):
     k = an.kpis(f)
     ref = an.kpis(full) if filtered else None
+    hero(f, k, ref)
+    galaxy_section(f, k)
     kpi_block(k, ref)
     st.caption("Profit margin denominator = **net sales (after discount, before returns)**. "
                f"Margin on revenue actually kept (after returns) is {an.pct(k['margin_on_revenue'])}.")
@@ -269,7 +823,7 @@ def tab_overview(f: pd.DataFrame, full: pd.DataFrame, filtered: bool):
         if len(ds):
             ds = ds.sort_values("Margin dispersion (pp)")
             fig = go.Figure(go.Bar(
-                x=ds["Margin dispersion (pp)"], y=ds["Dimension"], orientation="h", marker_color=BLUE,
+                x=ds["Margin dispersion (pp)"], y=ds["Dimension"], orientation="h", marker_color=GOLD,
                 customdata=np.stack([ds["Worst segment"], ds["Worst margin"] * 100, ds["Best segment"],
                                      ds["Best margin"] * 100], axis=1),
                 hovertemplate="%{y}: %{x:.1f} pp<br>Worst: %{customdata[0]} (%{customdata[1]:.1f}%)"
@@ -291,18 +845,19 @@ def tab_overview(f: pd.DataFrame, full: pd.DataFrame, filtered: bool):
         with c1:
             fig = go.Figure()
             fig.add_trace(go.Scatter(x=g["order_date"], y=lakh(g["net_sales"]), name="Net sales",
-                                     line=dict(color=BLUE, width=2), hovertemplate="%{x|%d %b %Y}: ₹%{y:.2f} L"))
+                                     line=dict(color=GOLD, width=2), hovertemplate="%{x|%d %b %Y}: ₹%{y:.2f} L"))
             fig.add_trace(go.Scatter(x=g["order_date"], y=lakh(g["profit"]), name="Contribution profit",
-                                     line=dict(color=ORANGE, width=2), hovertemplate="%{x|%d %b %Y}: ₹%{y:.2f} L"))
+                                     line=dict(color=VIOLET, width=2, dash="dot"), hovertemplate="%{x|%d %b %Y}: ₹%{y:.2f} L"))
             fig.update_yaxes(title="₹ lakh")
             fig.update_layout(hovermode="x unified")
             show(style(fig, 340, f"Net sales and profit per {lab}"))
         with c2:
             fig = go.Figure(go.Scatter(x=g["order_date"], y=g["margin"] * 100, name="Margin",
-                                       line=dict(color=VIOLET, width=2),
+                                       line=dict(color=TEAL, width=2),
                                        hovertemplate="%{x|%d %b %Y}: %{y:.1f}%<extra></extra>"))
             fig.add_hline(y=k["margin"] * 100, line_dash="dot", line_color=GREY,
-                          annotation_text=f"Period average {k['margin'] * 100:.1f}%")
+                          annotation_text=f"Period average {k['margin'] * 100:.1f}%",
+                          annotation_position="top left", annotation_font_color=INK_2)
             fig.update_yaxes(title="Profit margin (%)")
             show(style(fig, 340, f"Profit margin per {lab}"))
 
@@ -360,11 +915,13 @@ def segment_charts(f: pd.DataFrame, dim: str, label: str):
         fig = go.Figure()
         for name in comp.columns:
             fig.add_trace(go.Bar(y=t[dim], x=comp[name], name=name, orientation="h",
-                                 marker=dict(color=COMPONENT_COLORS[name], line=dict(width=1, color="white")),
+                                 marker=dict(color=COMPONENT_COLORS[name], line=dict(width=2, color=SURFACE)),
                                  hovertemplate=f"{name}: %{{x:.1f}}% of gross<extra>%{{y}}</extra>"))
-        fig.update_layout(barmode="relative")
         fig.update_xaxes(title="% of gross (list-price) sales")
-        show(style(fig, max(320, 28 * len(t) + 120), "Where each segment's gross sales go"))
+        style(fig, max(360, 28 * len(t) + 170), "Where each segment's gross sales go")
+        fig.update_layout(barmode="relative",
+                          legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="left", x=0))
+        show(fig)
     fmt_segment_table(t, dim, label)
 
 
@@ -383,7 +940,7 @@ def tab_drivers(f: pd.DataFrame):
     c1, c2, c3 = st.columns(3)
     with c1:
         fig = go.Figure(go.Bar(x=t["discount_band"], y=t["margin"] * 100,
-                               marker_color=[BLUE if m >= 0 else RED for m in t["margin"]],
+                               marker_color=[POS if m >= 0 else NEG for m in t["margin"]],
                                hovertemplate="%{x}: %{y:.1f}%<extra></extra>"))
         fig.update_yaxes(title="Profit margin (%)")
         show(style(fig, 320, "Margin by discount band"))
@@ -419,7 +976,7 @@ def tab_drivers(f: pd.DataFrame):
                 show(style(fig, 320, "Customer rating by delivery delay"))
         with c3:
             fig = go.Figure(go.Bar(x=t["delay_band"], y=t["margin"] * 100,
-                                   marker_color=[BLUE if m >= 0 else RED for m in t["margin"]],
+                                   marker_color=[POS if m >= 0 else NEG for m in t["margin"]],
                                    hovertemplate="%{x}: %{y:.1f}%<extra></extra>"))
             fig.update_yaxes(title="Profit margin (%)")
             show(style(fig, 320, "Margin by delivery delay"))
@@ -443,7 +1000,7 @@ def tab_drivers(f: pd.DataFrame):
                 h = pd.crosstab(f.loc[f["returned"], "category"], f.loc[f["returned"], "return_reason"])
                 share = h.div(f.groupby("category").size().reindex(h.index), axis=0) * 100
                 fig = go.Figure(go.Heatmap(z=share.values, x=share.columns, y=share.index,
-                                           colorscale=[[0, "#cce3fd"], [1, "#0e3d7e"]],
+                                           colorscale=HEAT_SEQ,
                                            colorbar=dict(title="% of orders", thickness=12),
                                            hovertemplate="%{y} / %{x}: %{z:.1f}% of orders<extra></extra>"))
                 show(style(fig, 340, "Return rate by category and reason"))
@@ -477,9 +1034,9 @@ def tab_drivers(f: pd.DataFrame):
         lim = np.nanmax(np.abs(zz)) if np.isfinite(zz).any() else 1
         fig = go.Figure(go.Heatmap(
             z=zz, x=[str(c) for c in z.columns], y=[str(i) for i in z.index], customdata=n.to_numpy(),
-            colorscale=DIVERGING if diverging else [[0, "#cce3fd"], [1, "#0e3d7e"]],
+            colorscale=HEAT_DIV if diverging else HEAT_SEQ,
             zmid=0 if diverging else None, zmin=-lim if diverging else None, zmax=lim if diverging else None,
-            texttemplate="%{z:.1f}", colorbar=dict(title=metrics[met], thickness=12),
+            texttemplate="%{z:.1f}", textfont=dict(color="#f2f6f5"), colorbar=dict(title=metrics[met], thickness=12),
             hovertemplate="%{y} × %{x}<br>" + metrics[met] + ": %{z:.2f}<br>Orders: %{customdata:,}<extra></extra>"))
         show(style(fig, max(340, 34 * len(z.index) + 140), f"{metrics[met]}: {dims[rdim]} × {dims[cdim]}"))
         st.caption("Cells with few orders are less reliable; hover to see the order count.")
@@ -628,8 +1185,8 @@ def tab_whatif(f: pd.DataFrame, lev, scope, asm, controls_col, results_col):
                 fig = go.Figure(go.Waterfall(
                     x=x, y=lakh(y), measure=["absolute"] + ["relative"] * len(rows) + ["total"],
                     text=[an.inr(v, i not in (0, len(y) - 1)) for i, v in enumerate(y)], textposition="outside",
-                    increasing=dict(marker=dict(color=BLUE)), decreasing=dict(marker=dict(color=RED)),
-                    totals=dict(marker=dict(color=GREEN)), connector=dict(line=dict(color=GREY, width=1)),
+                    increasing=dict(marker=dict(color=POS)), decreasing=dict(marker=dict(color=NEG)),
+                    totals=dict(marker=dict(color=GOLD)), connector=dict(line=dict(color=GREY, width=1)),
                     hovertemplate="%{x}: %{text}<extra></extra>"))
                 fig.update_yaxes(title="₹ lakh")
                 fig.update_xaxes(tickangle=-20)
@@ -707,7 +1264,7 @@ def tab_goal(f: pd.DataFrame, scope, asm):
     st.subheader("Goal seek: what would it take to reach a target?")
     st.caption("Uses the campaign / reason / category selections and assumptions from the What-if tab.")
     c1, c2 = st.columns([1, 2])
-    with c1:
+    with c1, st.container(key="panel_gs_target"):
         kind = st.radio("Target type", ["margin", "profit"], key="gs_kind", horizontal=True,
                         format_func={"margin": "Profit margin (%)", "profit": "Contribution profit (₹)"}.get)
         if kind == "margin":
@@ -721,7 +1278,7 @@ def tab_goal(f: pd.DataFrame, scope, asm):
             target = st.number_input("Target contribution profit (₹)", value=default, step=100000.0,
                                      format="%.0f", key="gs_tp")
             st.caption(f"Actual profit: {an.inr(base['profit'])}.")
-    with c2:
+    with c2, st.container(key="panel_gs_levers"):
         st.markdown("**Levers management is willing to use, and their limits**")
         limits = {}
         g1, g2 = st.columns(2)
@@ -891,7 +1448,7 @@ def tab_priorities(f: pd.DataFrame, scope, asm):
     with c1:
         d = pr.sort_values("Profit uplift")
         fig = go.Figure(go.Bar(y=d["Intervention"], x=lakh(d["Profit uplift"]), orientation="h",
-                               marker_color=[BLUE if v >= 0 else RED for v in d["Profit uplift"]],
+                               marker_color=[POS if v >= 0 else NEG for v in d["Profit uplift"]],
                                customdata=d["Effort"],
                                hovertemplate="%{y}<br>Uplift ₹%{x:.2f} L<br>Effort: %{customdata}<extra></extra>"))
         fig.update_xaxes(title="Estimated profit uplift (₹ lakh), each on its own")
@@ -1013,7 +1570,8 @@ def main():
     st.session_state["_fsig"] = (st.session_state.get("data_sig"),) + tuple(
         sorted((k, repr(v)) for k, v in st.session_state.items() if k.startswith("f_")))
 
-    st.title("📊 Profitability Decision Support")
+    up = st.session_state.get("uploader")
+    topbar(f"Profitability overview · {getattr(up, 'name', 'uploaded data')}")
     if f.empty:
         st.warning("**No orders match the selected filters.** Widen the filters or click *Reset filters* in the "
                    "sidebar.")
@@ -1038,7 +1596,7 @@ def main():
         st.caption("Adjust the decision levers to estimate the effect on profitability. Scenario figures are "
                    "**hypothetical estimates**; 'Actual' figures are historical results for the current filter.")
         cl, cr = st.columns([1, 2.4], gap="large")
-        with cl:
+        with cl, st.container(key="levers"):
             lev, scope, asm = scenario_inputs(df)
         tab_whatif(f, lev, scope, asm, cl, cr)
     with tabs[4]:

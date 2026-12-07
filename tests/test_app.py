@@ -165,6 +165,23 @@ def test_sessions_are_isolated():
     assert not c.metric and "df" not in c.session_state
 
 
+def test_constellation_switching():
+    df = make_orders(1200, seed=12)
+    at = upload(new_app(), to_csv_bytes(df))
+    no_exceptions(at)
+    assert at.session_state["gal_dim"] in ("campaign", "category", "product", "channel", "city", "discount_band",
+                                           "delay_band")
+    for dim in ("category", "product", "city"):
+        at.session_state["gal_dim"] = dim
+        at.run()
+        no_exceptions(at)
+        seg = at.selectbox(key="gal_seg").value
+        assert seg in set(df[{"category": "Category", "product": "Product", "city": "City"}[dim]])
+    at.selectbox(key="gal_seg").set_value("Gamma Port").run()
+    no_exceptions(at)
+    assert "Gamma Port" in texts(at)
+
+
 def test_minimal_columns_dataset():
     df = make_orders(300)[["Units", "Gross_Sales_INR", "Net_Sales_INR", "Unit_Cost_INR", "Delivery_Cost_INR",
                            "Returned"]]
