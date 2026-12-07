@@ -1,0 +1,16 @@
+[server]
+# Uploaded files are held in memory only; limit their size.
+maxUploadSize = 50
+
+[browser]
+# Do not send usage statistics to external services.
+gatherUsageStats = false
+
+[client]
+# Show friendly messages instead of tracebacks (which could echo data) to end users.
+showErrorDetails = "none"
+toolbarMode = "viewer"
+
+[theme]
+base = "light"
+primaryColor = "#257de0"
